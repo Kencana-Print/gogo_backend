@@ -4,11 +4,14 @@ const permintaanService = require("../services/permintaan.service");
 
 async function getFormData(req, res) {
   try {
-    const { serverTime } = await permintaanService.getFormData();
+    const { serverTime, serverLocal } = await permintaanService.getFormData();
 
     res.json({
       success: true,
       server_time: new Date(serverTime).toISOString(),
+      // Jam dinding server tanpa zona waktu, supaya app tidak
+      // mengonversinya dengan zona waktu device (bisa diubah user).
+      server_local: serverLocal,
       // Hanya untuk APK lama yang masih membaca field ini. Nomor asli
       // dibuat saat simpan. Hapus baris ini setelah semua user update.
       new_kode: "Otomatis",
@@ -52,6 +55,22 @@ async function submitPermintaan(req, res) {
         .json({ success: false, message: `${label} tidak boleh kosong.` });
     }
   }
+
+  // Format tanggal kerja harus YYYY-MM-DD dan tanggalnya benar-benar ada
+  const tglKerja = String(body.pd_tglkerja || "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(tglKerja);
+  const d = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+  if (
+    !d ||
+    d.getUTCFullYear() !== +m[1] ||
+    d.getUTCMonth() !== +m[2] - 1 ||
+    d.getUTCDate() !== +m[3]
+  ) {
+    return res
+      .status(400)
+      .json({ success: false, message: "Tanggal kerja tidak valid." });
+  }
+  body.pd_tglkerja = tglKerja;
 
   try {
     // pd_nomor dari client (APK lama) diabaikan; server membuat sendiri

@@ -112,7 +112,12 @@ async function submitCheckin(req, res) {
         res.json({ success: true, message: 'Check In berhasil disimpan.' });
     } catch (error) {
         console.error("Controller Error:", error);
-        res.status(500).json({ success: false, message: 'Gagal menyimpan data check-in' });
+        // 400/404/409 membawa pesan yang aman ditampilkan ke user
+        const status = error.statusCode || 500;
+        res.status(status).json({
+            success: false,
+            message: status === 500 ? 'Gagal menyimpan data check-in' : error.message
+        });
     }
 }
 
@@ -127,7 +132,11 @@ async function submitCheckout(req, res) {
         res.json({ success: true, message: 'Check Out berhasil.' });
     } catch (error) {
         console.error("Controller Error:", error);
-        res.status(500).json({ success: false, message: 'Gagal menyimpan data check-out' });
+        const status = error.statusCode || 500;
+        res.status(status).json({
+            success: false,
+            message: status === 500 ? 'Gagal menyimpan data check-out' : error.message
+        });
     }
 }
 

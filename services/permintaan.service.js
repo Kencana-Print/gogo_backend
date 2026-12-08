@@ -6,8 +6,14 @@ const LOCK_NAME = "gogo_permintaan_driver_nomor";
 
 // Form hanya butuh waktu server. Nomor TIDAK dibuat di sini lagi.
 async function getFormData() {
-  const [rows] = await pool.execute("SELECT NOW() AS server_time");
-  return { serverTime: rows[0].server_time };
+  const [rows] = await pool.execute(
+    `SELECT NOW() AS server_time,
+            DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s') AS server_local`,
+  );
+  return {
+    serverTime: rows[0].server_time,
+    serverLocal: rows[0].server_local,
+  };
 }
 
 // Dipanggil hanya dari dalam submitPermintaan (saat lock sudah dipegang).
@@ -75,11 +81,46 @@ ORDER BY pd_tglkerja DESC;
   return rows;
 }
 
+// Tanggal kerja boleh hari H s/d H+MAX_HARI_TGLKERJA (berdasarkan tanggal DB)
+const MAX_HARI_TGLKERJA = 7;
+
+// Aturan sama dengan _updateTipeJadwal di app Flutter.
+// selisih = hari antara tanggal kerja dan hari ini; jam = 'HH:mm:ss' server.
+function hitungTipeJadwal(selisih, jam) {
+  if (selisih > 0) return "Terjadwal";
+  const [h, m] = jam.split(":").map(Number);
+  if (h > 13 || (h === 13 && m >= 30)) return "Keterlaluan";
+  if (h >= 10) return "Tidak Terjadwal";
+  return "Terjadwal";
+}
+
 async function submitPermintaan(data) {
   const conn = await pool.getConnection();
   let locked = false;
 
   try {
+    // Semua acuan waktu diambil dari server (MySQL), bukan dari device,
+    // dalam satu query supaya tanggal dan jamnya konsisten.
+    const [[waktu]] = await conn.query(
+      `SELECT DATEDIFF(?, CURDATE()) AS selisih,
+              DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS tgl,
+              DATE_FORMAT(NOW(), '%H:%i:%s') AS jam`,
+      [data.pd_tglkerja],
+    );
+    const selisih = waktu.selisih;
+    if (selisih === null || selisih < 0 || selisih > MAX_HARI_TGLKERJA) {
+      const err = new Error(
+        `Tanggal kerja hanya boleh hari ini s/d ${MAX_HARI_TGLKERJA} hari ke depan.`,
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Nilai dari client untuk kolom-kolom ini diabaikan
+    const pdTanggal = waktu.tgl;
+    const pdJamMinta = waktu.jam;
+    const pdTipeJadwal = hitungTipeJadwal(selisih, pdJamMinta);
+
     // Hanya satu proses yang boleh membuat nomor pada satu waktu.
     // Lock dipegang sampai COMMIT selesai, jadi proses berikutnya
     // selalu melihat nomor terakhir yang sudah tersimpan.
@@ -104,15 +145,15 @@ async function submitPermintaan(data) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         nomor,
-        data.pd_tanggal,
-        data.pd_tipejadwal,
+        pdTanggal,
+        pdTipeJadwal,
         data.pd_pengambilan,
         data.pd_customer,
         data.pd_pic,
         data.pd_uraian,
         data.pd_jamkerja,
         data.pd_status,
-        data.pd_jamminta,
+        pdJamMinta,
         data.pd_userpeminta,
         data.pd_tglkerja,
       ],

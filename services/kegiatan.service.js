@@ -76,21 +76,94 @@ async function getKegiatanInfo(kegiatanId) {
   return rows.length > 0 ? rows[0] : null;
 }
 
+// Status pekerjaan di tpermintaandriver.pd_isclosed
+const STATUS = { BELUM: 0, SELESAI: 1, CEK_IN: 2, BATAL: 4 };
+const LABEL_STATUS = {
+  [STATUS.BELUM]: "belum dikerjakan",
+  [STATUS.SELESAI]: "sudah di-cek out (selesai)",
+  [STATUS.CEK_IN]: "sudah di-cek in",
+  [STATUS.BATAL]: "sudah dibatalkan",
+};
+
+function errorStatus(message, statusCode) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+// Pindah status pd_isclosed dari `dari` ke `ke` secara atomik. Kalau statusnya
+// bukan `dari` (misal sudah diproses orang lain), lempar error 404/409.
+async function ubahStatus(conn, nomor, dari, ke, aksi, extraSet = "", extraParams = []) {
+  const [res] = await conn.execute(
+    `UPDATE tpermintaandriver SET pd_isclosed = ?${extraSet}
+     WHERE pd_nomor = ? AND pd_isclosed = ?`,
+    [ke, ...extraParams, nomor, dari],
+  );
+  if (res.affectedRows === 1) return;
+
+  const [rows] = await conn.execute(
+    "SELECT pd_isclosed FROM tpermintaandriver WHERE pd_nomor = ?",
+    [nomor],
+  );
+  if (rows.length === 0) {
+    throw errorStatus(`No. permintaan ${nomor} tidak ditemukan.`, 404);
+  }
+  const label = LABEL_STATUS[rows[0].pd_isclosed] ?? `berstatus ${rows[0].pd_isclosed}`;
+  throw errorStatus(`Tidak bisa ${aksi}: permintaan ${nomor} ${label}.`, 409);
+}
+
 async function submitCheckin(checkinData) {
-  const sql = `
-        INSERT INTO tkegiatan (tanggal, kar_kode, noplat, tujuan, isplan, nomor_minta, jamawal) 
-        VALUES (NOW(), ?, ?, ?, ?, ?, NOW())
-    `;
+  const nomor = String(checkinData.nomor_minta || "").trim();
+  if (!nomor) throw errorStatus("No. permintaan tidak boleh kosong.", 400);
 
-  const [result] = await pool.execute(sql, [
-    checkinData.kar_kode,
-    checkinData.noplat,
-    checkinData.tujuan,
-    checkinData.isplan,
-    checkinData.nomor_minta,
-  ]);
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
 
-  return result;
+    // Nama driver dari kar_kode (dulu diisi trigger tkegiatan_before_insert,
+    // yang sekarang dinonaktifkan). pd_driver dipakai daftar cek out,
+    // history job dan notifikasi, jadi wajib terisi.
+    const [kar] = await conn.execute(
+      "SELECT kar_nama FROM tkaryawan WHERE kar_kode = ?",
+      [checkinData.kar_kode ?? null],
+    );
+    if (kar.length === 0) {
+      throw errorStatus("Driver tidak ditemukan.", 400);
+    }
+
+    // Hanya permintaan berstatus Belum (0) yang boleh di-cek in -> 2
+    await ubahStatus(
+      conn,
+      nomor,
+      STATUS.BELUM,
+      STATUS.CEK_IN,
+      "cek in",
+      ", pd_driver = ?",
+      [kar[0].kar_nama],
+    );
+
+    const [result] = await conn.execute(
+      `INSERT INTO tkegiatan (tanggal, kar_kode, noplat, tujuan, isplan, nomor_minta, jamawal)
+       VALUES (NOW(), ?, ?, ?, ?, ?, NOW())`,
+      [
+        checkinData.kar_kode,
+        checkinData.noplat,
+        checkinData.tujuan,
+        checkinData.isplan,
+        nomor,
+      ],
+    );
+
+    await conn.commit();
+    return result;
+  } catch (error) {
+    try {
+      await conn.rollback();
+    } catch (_) {}
+    throw error;
+  } finally {
+    conn.release();
+  }
 }
 
 async function submitCheckout(checkoutData) {
@@ -112,15 +185,16 @@ async function submitCheckout(checkoutData) {
     params1.push(checkoutData.kar_kode, checkoutData.nomor_minta);
     await connection.execute(sql1, params1);
 
-    const sql2 = `
-            UPDATE tpermintaandriver 
-            SET pd_isclosed = 1, pd_penerima = ? 
-            WHERE pd_nomor = ?
-        `;
-    await connection.execute(sql2, [
-      checkoutData.penerima,
+    // Hanya permintaan berstatus Cek In (2) yang boleh di-cek out -> 1
+    await ubahStatus(
+      connection,
       checkoutData.nomor_minta,
-    ]);
+      STATUS.CEK_IN,
+      STATUS.SELESAI,
+      "cek out",
+      ", pd_penerima = ?",
+      [checkoutData.penerima ?? null],
+    );
 
     await connection.commit();
     return { success: true };

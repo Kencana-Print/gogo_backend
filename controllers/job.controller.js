@@ -28,10 +28,41 @@ async function getCheckoutList(req, res) {
     }
 }
 
+// 'YYYY-MM-DD' dan tanggalnya benar-benar ada (menolak 2026-02-30 dsb.)
+function isTanggalValid(s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (!m) return false;
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
+
 async function getAllActiveJobs(req, res) {
+    // ?status=belum|proses|close|batal (tanpa parameter = perilaku APK lama)
+    const statusKey = String(req.query.status || '').trim().toLowerCase();
+    if (statusKey && !jobService.FILTER_STATUS[statusKey]) {
+        return res.status(400).json({
+            success: false,
+            message: 'Status tidak valid. Pilih: belum, proses, close, batal.'
+        });
+    }
+
+    // ?dari=YYYY-MM-DD (opsional): hanya pd_tglkerja >= tanggal ini
+    const dari = String(req.query.dari || '').trim();
+    if (dari && !isTanggalValid(dari)) {
+        return res.status(400).json({
+            success: false,
+            message: 'Tanggal filter tidak valid (format YYYY-MM-DD).'
+        });
+    }
+
     try {
-        const jobList = await jobService.getActiveJobs();
-        res.json({ success: true, data: jobList });
+        const { rows, terpotong } = await jobService.getActiveJobs(statusKey, dari || null);
+        res.json({
+            success: true,
+            data: rows,
+            terpotong,
+            batas: terpotong ? jobService.MAX_BARIS_RIWAYAT : null
+        });
     } catch (error) {
         console.error("Controller Error:", error);
         res.status(500).json({ success: false, message: 'Gagal mengambil data daftar job' });
@@ -54,7 +85,31 @@ async function getJobDetail(req, res) {
     }
 }
 
+// PUT /api/jobs/:nomor_job/note-driver  body: { kar_kode, note }
+async function updateNoteDriver(req, res) {
+    const nomor = String(req.params.nomor_job || '').trim();
+    const karKode = String(req.body?.kar_kode || '').trim();
+    const note = String(req.body?.note ?? '').trim();
+
+    if (!nomor || !karKode) {
+        return res.status(400).json({ success: false, message: 'Parameter tidak lengkap.' });
+    }
+
+    try {
+        await jobService.updateNoteDriver(nomor, karKode, note);
+        res.json({ success: true, message: 'Keterangan status berhasil disimpan.', note });
+    } catch (error) {
+        console.error("Controller Error:", error);
+        const status = error.statusCode || 500;
+        res.status(status).json({
+            success: false,
+            message: status === 500 ? 'Gagal menyimpan keterangan status' : error.message
+        });
+    }
+}
+
 module.exports = {
+    updateNoteDriver,
     getAllBatalJobs,
     getCheckoutList,
     getAllActiveJobs,
