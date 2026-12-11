@@ -2,6 +2,32 @@
 
 const pool = require("../config/db.config");
 
+// Foto keterangan status driver disimpan di tabel terpisah supaya tidak
+// mengubah struktur tpermintaandriver (dipakai juga oleh aplikasi lama).
+// Satu job bisa punya beberapa foto (riwayat update); yang ditampilkan = terbaru.
+let _fotoTableReady = null;
+function ensureFotoTable() {
+  if (!_fotoTableReady) {
+    _fotoTableReady = pool
+      .execute(
+        `CREATE TABLE IF NOT EXISTS tpermintaandriver_foto (
+           id INT(11) NOT NULL AUTO_INCREMENT,
+           pd_nomor VARCHAR(20) NOT NULL,
+           foto VARCHAR(255) NOT NULL,
+           uploaded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+           PRIMARY KEY (id),
+           KEY idx_pd_nomor (pd_nomor)
+         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+      )
+      .catch((err) => {
+        // Biarkan percobaan berikutnya mengulang CREATE kalau gagal.
+        _fotoTableReady = null;
+        throw err;
+      });
+  }
+  return _fotoTableReady;
+}
+
 async function getBatalJobs() {
   const sql = `
         SELECT
@@ -83,6 +109,7 @@ async function getActiveJobs(statusKey, dariTanggal) {
   }
 
   // Ambil 1 baris lebih untuk tahu apakah data terpotong
+  await ensureFotoTable();
   const sql = `
         SELECT
             pd_nomor,
@@ -102,7 +129,12 @@ async function getActiveJobs(statusKey, dariTanggal) {
             DATE_FORMAT(pd_tglkerja, '%d-%m-%Y') as pd_tglKerja,
             pd_pengambilan,
             pd_pic,
-            pd_notedriver
+            pd_notedriver,
+            -- Diformat di SQL (string) agar tidak dikonversi ke UTC oleh driver mysql2
+            DATE_FORMAT(pd_notedriver_time, '%d-%m-%Y %H:%i:%s') as pd_notedriver_time,
+            (SELECT f.foto FROM tpermintaandriver_foto f
+             WHERE f.pd_nomor = p.pd_nomor
+             ORDER BY f.id DESC LIMIT 1) as pd_foto
         FROM tpermintaandriver p
         WHERE ${where}
         AND pd_tanggal <= CURDATE()
@@ -157,14 +189,15 @@ async function updateNoteDriver(nomor, karKode, note) {
     throw errorStatus(`Keterangan maksimal ${MAX_NOTE_DRIVER} karakter.`, 400);
   }
 
+  // pd_notedriver_time pakai NOW() = jam server DB, bukan jam device driver
   const [res] = await pool.execute(
-    `UPDATE tpermintaandriver SET pd_notedriver = ?
+    `UPDATE tpermintaandriver SET pd_notedriver = ?, pd_notedriver_time = NOW()
      WHERE pd_nomor = ? AND pd_isclosed = 2`,
     [note, nomor],
   );
   if (res.affectedRows === 1) return;
 
-  // 0 baris: nomor tidak ada, status bukan Cek In, atau isinya sama persis
+  // 0 baris: nomor tidak ada, status bukan Cek In, atau isi + detik NOW() sama persis
   const [rows] = await pool.execute(
     "SELECT pd_isclosed FROM tpermintaandriver WHERE pd_nomor = ?",
     [nomor],
@@ -182,10 +215,63 @@ async function updateNoteDriver(nomor, karKode, note) {
   // Status masih 2 dan isi tidak berubah: anggap berhasil
 }
 
+/**
+ * Validasi apakah user boleh mengunggah foto untuk job ini.
+ * - harus driver
+ * - job harus ada dan masih Cek In (pd_isclosed = 2)
+ */
+async function assertCanUploadJobPhoto(nomor, karKode) {
+  const [kar] = await pool.execute(
+    "SELECT kar_isdriver FROM tkaryawan WHERE kar_kode = ?",
+    [karKode],
+  );
+  if (kar.length === 0 || Number(kar[0].kar_isdriver) !== 1) {
+    throw errorStatus("Hanya driver yang boleh mengirim foto keterangan status.", 403);
+  }
+
+  const [jobs] = await pool.execute(
+    "SELECT pd_isclosed FROM tpermintaandriver WHERE pd_nomor = ?",
+    [nomor],
+  );
+  if (jobs.length === 0) {
+    throw errorStatus(`No. permintaan ${nomor} tidak ditemukan.`, 404);
+  }
+  if (Number(jobs[0].pd_isclosed) !== 2) {
+    throw errorStatus(
+      `Foto hanya bisa dikirim saat job berstatus Cek In. ` +
+        `Permintaan ${nomor} statusnya sudah berubah, silakan refresh.`,
+      409,
+    );
+  }
+}
+
+/**
+ * Simpan referensi foto keterangan status (URL/key) untuk job yang sedang Cek In (2).
+ * Return baris foto yang baru disimpan.
+ */
+async function addJobPhoto(nomor, karKode, fotoValue) {
+  await ensureFotoTable();
+  await assertCanUploadJobPhoto(nomor, karKode);
+
+  const [res] = await pool.execute(
+    "INSERT INTO tpermintaandriver_foto (pd_nomor, foto) VALUES (?, ?)",
+    [nomor, fotoValue],
+  );
+
+  const [rows] = await pool.execute(
+    "SELECT id, pd_nomor, foto, DATE_FORMAT(uploaded_at, '%d-%m-%Y %H:%i:%s') AS uploaded_at " +
+      "FROM tpermintaandriver_foto WHERE id = ?",
+    [res.insertId],
+  );
+  return rows[0];
+}
+
 module.exports = {
   FILTER_STATUS,
   MAX_BARIS_RIWAYAT,
   updateNoteDriver,
+  assertCanUploadJobPhoto,
+  addJobPhoto,
   getBatalJobs,
   getCheckoutList,
   getActiveJobs,

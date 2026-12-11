@@ -1,6 +1,7 @@
 // controllers/job.controller.js
 
 const jobService = require('../services/job.service');
+const { uploadBuffer, resolveImageContentType } = require('../services/s3.service');
 
 async function getAllBatalJobs(req, res) {
     try {
@@ -108,8 +109,73 @@ async function updateNoteDriver(req, res) {
     }
 }
 
+// POST /api/jobs/:nomor_job/photo  multipart: kar_kode, foto
+// Backend-mediated upload: file diteruskan ke NEO Object Storage (S3 API).
+async function uploadNoteDriverPhoto(req, res) {
+    const nomor = String(req.params.nomor_job || '').trim();
+    const karKode = String(req.body?.kar_kode || '').trim();
+
+    if (!nomor || !karKode || !req.file) {
+        return res.status(400).json({
+            success: false,
+            message: 'Parameter tidak lengkap. Kirim kar_kode dan file foto.'
+        });
+    }
+
+    try {
+        // Toleran terhadap multipart tanpa content-type gambar (Flutter web):
+        // tentukan dari magic bytes / ekstensi.
+        const contentType = resolveImageContentType({
+            mimetype: req.file.mimetype,
+            filename: req.file.originalname,
+            buffer: req.file.buffer,
+        });
+        if (!contentType) {
+            return res.status(400).json({
+                success: false,
+                message: 'File harus berupa gambar (JPG/PNG/WEBP).'
+            });
+        }
+
+        // Validasi hak akses & status job SEBELUM upload ke object storage.
+        await jobService.assertCanUploadJobPhoto(nomor, karKode);
+
+        // Nama file/object key = nomor permintaan + .jpg (sesuai permintaan).
+        const safeNomor = nomor.replace(/[^A-Za-z0-9._-]/g, '_');
+        const key = `${safeNomor}.jpg`;
+
+        const uploaded = await uploadBuffer({
+            buffer: req.file.buffer,
+            filename: `${safeNomor}.jpg`,
+            key,
+            contentType,
+        });
+
+        // Simpan URL publik (supaya frontend bisa tampilkan langsung).
+        const row = await jobService.addJobPhoto(nomor, karKode, uploaded.url);
+
+        res.json({
+            success: true,
+            message: 'Foto keterangan status berhasil disimpan.',
+            data: {
+                ...row,
+                url: uploaded.url,
+                key: uploaded.key,
+            }
+        });
+    } catch (error) {
+        console.error("Controller Error:", error);
+        const status = error.statusCode || 500;
+        res.status(status).json({
+            success: false,
+            message: status === 500 ? 'Gagal menyimpan foto keterangan status' : error.message
+        });
+    }
+}
+
 module.exports = {
     updateNoteDriver,
+    uploadNoteDriverPhoto,
     getAllBatalJobs,
     getCheckoutList,
     getAllActiveJobs,

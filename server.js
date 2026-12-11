@@ -18,26 +18,26 @@ const permintaanRouter = require('./routes/permintaan.routes');
 const authRouter = require('./routes/auth.routes');
 const notificationsRouter = require('./routes/notifications.routes');
 const visitRouter = require('./routes/visit.routes');
+const uploadRouter = require('./routes/upload.routes');
 
 const app = express();
 const port = process.env.PORT || 4000;
 
 const corsOptions = {
   origin: '*',
-  methods: "GET,HEAD,PUT,PATCH,POST,DELETE",
+  methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',
   preflightContinue: false,
-  optionsSuccessStatus: 204
+  optionsSuccessStatus: 204,
 };
 
 app.options('*', cors(corsOptions));
-
 app.use(cors(corsOptions));
 
-// Middleware untuk parsing JSON
+// Middleware untuk parsing JSON / form-urlencoded
 app.use(express.json());
-// Middleware untuk parsing form-urlencoded
 app.use(express.urlencoded({ extended: true }));
 
+// Static lokal (legacy / fallback untuk file lama)
 app.use('/api/uploads', express.static(path.join(__dirname, 'uploads')));
 
 app.use('/api/karyawan', karyawanRouter);
@@ -51,7 +51,18 @@ app.use('/api/permintaan', permintaanRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/visit', visitRouter);
+// Backend-mediated upload ke NEO Object Storage (S3 API)
+app.use('/api/upload', uploadRouter);
+
+// Error handler fallback (termasuk error multer yang tidak tertangkap di route)
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(400).json({ success: false, message: 'Ukuran file melebihi batas maksimal.' });
+  }
+  return res.status(400).json({ success: false, message: err.message || 'Terjadi kesalahan pada server.' });
+});
 
 app.listen(port, () => {
-    console.log(`Server berjalan di http://localhost:${port}`);
+  console.log(`Server berjalan di http://localhost:${port}`);
 });
