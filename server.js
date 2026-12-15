@@ -19,6 +19,8 @@ const authRouter = require('./routes/auth.routes');
 const notificationsRouter = require('./routes/notifications.routes');
 const visitRouter = require('./routes/visit.routes');
 const uploadRouter = require('./routes/upload.routes');
+const { PHOTO_DIR } = require('./services/photo.service');
+const { getDetailFotoBiner } = require('./services/kegiatan.service');
 
 const app = express();
 const port = process.env.PORT || 4000;
@@ -37,7 +39,22 @@ app.use(cors(corsOptions));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Static lokal (legacy / fallback untuk file lama)
+// Foto lama yang tersimpan biner di database (detail kegiatan)
+app.get('/api/uploads/db/:id', async (req, res) => {
+  try {
+    const data = await getDetailFotoBiner(req.params.id);
+    if (!data) return res.sendStatus(404);
+    res.type(data.contentType).send(data.foto);
+  } catch (error) {
+    console.error('Foto database error:', error);
+    res.sendStatus(500);
+  }
+});
+// Semua foto upload (/mnt/gogo)
+app.use('/api/uploads', express.static(PHOTO_DIR, {
+  setHeaders: (res) => res.setHeader('X-Content-Type-Options', 'nosniff'),
+}));
+// Folder lama di dalam backend (file yang di-upload sebelum pindah)
 app.use('/api/uploads', express.static(path.join(__dirname, 'uploads')));
 
 app.use('/api/karyawan', karyawanRouter);

@@ -1,7 +1,8 @@
 // controllers/job.controller.js
 
 const jobService = require('../services/job.service');
-const { uploadBuffer, resolveImageContentType } = require('../services/s3.service');
+const { resolveImageContentType } = require('../services/s3.service');
+const { savePhoto } = require('../services/photo.service');
 
 async function getAllBatalJobs(req, res) {
     try {
@@ -110,7 +111,7 @@ async function updateNoteDriver(req, res) {
 }
 
 // POST /api/jobs/:nomor_job/photo  multipart: kar_kode, foto
-// Backend-mediated upload: file diteruskan ke NEO Object Storage (S3 API).
+// File disimpan di disk server (lihat services/photo.service.js).
 async function uploadNoteDriverPhoto(req, res) {
     const nomor = String(req.params.nomor_job || '').trim();
     const karKode = String(req.body?.kar_kode || '').trim();
@@ -137,31 +138,20 @@ async function uploadNoteDriverPhoto(req, res) {
             });
         }
 
-        // Validasi hak akses & status job SEBELUM upload ke object storage.
+        // Validasi hak akses & status job SEBELUM menulis file.
         await jobService.assertCanUploadJobPhoto(nomor, karKode);
 
-        // Nama file/object key = nomor permintaan + .jpg (sesuai permintaan).
-        const safeNomor = nomor.replace(/[^A-Za-z0-9._-]/g, '_');
-        const key = `${safeNomor}.jpg`;
+        // Nama file = nomor permintaan + .jpg (sesuai permintaan).
+        const filename = `${nomor.replace(/[^A-Za-z0-9._-]/g, '_')}.jpg`;
+        await savePhoto(filename, req.file.buffer);
 
-        const uploaded = await uploadBuffer({
-            buffer: req.file.buffer,
-            filename: `${safeNomor}.jpg`,
-            key,
-            contentType,
-        });
-
-        // Simpan URL publik (supaya frontend bisa tampilkan langsung).
-        const row = await jobService.addJobPhoto(nomor, karKode, uploaded.url);
+        // Yang disimpan di DB hanya nama file; ditampilkan lewat /api/uploads.
+        const row = await jobService.addJobPhoto(nomor, karKode, filename);
 
         res.json({
             success: true,
             message: 'Foto keterangan status berhasil disimpan.',
-            data: {
-                ...row,
-                url: uploaded.url,
-                key: uploaded.key,
-            }
+            data: row
         });
     } catch (error) {
         console.error("Controller Error:", error);

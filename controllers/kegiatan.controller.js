@@ -2,6 +2,15 @@
 
 const { get } = require('../routes/version.routes');
 const kegiatanService = require('../services/kegiatan.service');
+const { buatNamaFoto, savePhoto } = require('../services/photo.service');
+
+// Simpan foto kiriman (kalau ada) ke /mnt/gogo, return nama filenya.
+async function simpanFoto(file, prefix) {
+    if (!file) return null;
+    const filename = buatNamaFoto(prefix, file.buffer);
+    await savePhoto(filename, file.buffer);
+    return filename;
+}
 
 async function getOpenJobStatus(req, res) {
     // Ambil user_kode dari query parameter di URL
@@ -125,7 +134,8 @@ async function submitCheckout(req, res) {
     try {
         const data = {
             ...req.body,                     // ambil semua field dari body
-            foto: req.file ? req.file.filename : null  // ambil nama file dari Multer
+            // Nama file memuat no. permintaan supaya bisa dicari di folder
+            foto: await simpanFoto(req.file, `checkout_${req.body.nomor_minta}`)
         };
 
         const result = await kegiatanService.submitCheckout(data); // panggil service
@@ -148,7 +158,7 @@ async function submitKegiatanDetail(req, res) {
             customer: req.body.customer ?? null,
             latitude: req.body.latitude ?? null,
             longitude: req.body.longitude ?? null,
-            foto_path: req.file ? req.file.filename : (req.body.foto_path ?? null),
+            foto_path: (await simpanFoto(req.file, 'kegiatan')) ?? req.body.foto_path ?? null,
             status: req.body.status ?? null
         };
 
@@ -157,7 +167,11 @@ async function submitKegiatanDetail(req, res) {
         res.json({ success: true, message: 'Info detail berhasil disimpan.' });
     } catch (error) {
         console.error("Controller Error:", error);
-        res.status(500).json({ success: false, message: 'Gagal menyimpan detail kegiatan' });
+        const status = error.statusCode || 500;
+        res.status(status).json({
+            success: false,
+            message: status === 500 ? 'Gagal menyimpan detail kegiatan' : error.message
+        });
     }
 }
 

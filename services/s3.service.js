@@ -1,7 +1,7 @@
 // services/s3.service.js
 //
-// Upload file ke NEO Object Storage (S3-compatible) via AWS SDK v3.
-// Dipakai oleh endpoint upload generik dan upload foto job.
+// NEO Object Storage (S3-compatible) via AWS SDK v3, plus deteksi tipe gambar.
+// Upload baru disimpan di disk (photo.service.js); NEO dipakai membaca foto lama.
 
 const { S3Client, PutObjectCommand, GetObjectCommand } = require('@aws-sdk/client-s3');
 const path = require('path');

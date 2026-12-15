@@ -1,7 +1,7 @@
 // middleware/uploadImage.js
 //
-// Multer memory-storage bersama untuk upload gambar (backend-mediated ke NEO).
-// File tidak disimpan ke disk; buffer diteruskan ke services/s3.service.js.
+// Multer memory-storage bersama untuk semua upload gambar.
+// Buffer disimpan ke /mnt/gogo oleh services/photo.service.js.
 //
 // Catatan: validasi di sini hanya berbasis mimetype multipart. Flutter web
 // bisa mengirim `application/octet-stream`, jadi mimetype tersebut diloloskan

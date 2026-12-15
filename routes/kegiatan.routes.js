@@ -3,7 +3,7 @@
 const express = require('express');
 const router = express.Router();
 const kegiatanController = require('../controllers/kegiatan.controller');
-const upload = require('../middleware/upload');
+const upload = require('../middleware/uploadImage');
 
 // Rute untuk GET /api/kegiatan/check-open?user_kode=...
 router.get('/check-open', kegiatanController.getOpenJobStatus);

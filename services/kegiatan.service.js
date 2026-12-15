@@ -1,6 +1,7 @@
 // services/kegiatan.service.js
 
 const pool = require("../config/db.config");
+const { detectImageMime } = require("./s3.service");
 
 async function checkOpenJob(userKode) {
   const sql =
@@ -48,16 +49,31 @@ async function getKegiatanDetail(kegiatanId) {
         `;
     const [subRows] = await connection.execute(subSql, [kegiatanId]);
 
-    // konversi Buffer foto jadi string filename
-    const subDetails = subRows.map((row) => ({
-      ...row,
-      foto: row.foto ? row.foto.toString() : null,
-    }));
+    // Kolom foto berisi nama file (aplikasi ini) atau gambar biner (data lama).
+    // Gambar biner ditampilkan lewat GET /api/uploads/db/:id.
+    const subDetails = subRows.map((row) => {
+      let foto = null;
+      if (row.foto && row.foto.length > 0) {
+        foto = detectImageMime(row.foto) ? `db/${row.id}` : row.foto.toString();
+      }
+      return { ...row, foto };
+    });
 
     return { main_data: mainData, sub_details: subDetails };
   } finally {
     connection.release();
   }
+}
+
+// Foto lama yang tersimpan biner di tkegiatan_dtl. Return null kalau tidak ada.
+async function getDetailFotoBiner(detailId) {
+  const [rows] = await pool.execute(
+    "SELECT foto FROM tkegiatan_dtl WHERE id = ?",
+    [detailId],
+  );
+  const foto = rows[0]?.foto;
+  const contentType = foto ? detectImageMime(foto) : null;
+  return contentType ? { foto, contentType } : null;
 }
 
 async function getKegiatanInfo(kegiatanId) {
@@ -285,6 +301,7 @@ module.exports = {
   checkOpenJob,
   getCheckoutFormData,
   getKegiatanDetail,
+  getDetailFotoBiner,
   getKegiatanInfo,
   submitCheckin,
   submitCheckout,

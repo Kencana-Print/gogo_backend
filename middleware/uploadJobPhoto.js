@@ -1,8 +1,8 @@
 // middleware/uploadJobPhoto.js
 //
 // Upload foto keterangan driver (Update Status).
-// Backend-mediated: file diterima sebagai multipart/form-data lalu
-// diteruskan ke NEO Object Storage (S3 API) oleh controller/service.
+// File diterima sebagai multipart/form-data lalu disimpan ke disk server
+// oleh controller (services/photo.service.js).
 // Di sini kita hanya validasi & menahan file di memory (buffer).
 //
 // Implementasi disatukan dengan middleware/uploadImage.js agar aturan

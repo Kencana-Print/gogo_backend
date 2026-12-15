@@ -1,16 +1,13 @@
 // routes/upload.routes.js
 //
-// Endpoint upload generik (backend-mediated) ke NEO Object Storage (S3 API).
-// Flutter mengirim multipart/form-data -> backend -> NEO.
+// Endpoint upload generik: Flutter mengirim multipart/form-data -> disimpan
+// di /mnt/gogo. GET /file hanya untuk foto lama di NEO Object Storage.
 
 const express = require('express');
 const router = express.Router();
 const upload = require('../middleware/uploadImage');
-const {
-  uploadBuffer,
-  resolveImageContentType,
-  getObjectStream,
-} = require('../services/s3.service');
+const { getObjectStream, detectImageMime } = require('../services/s3.service');
+const { buatNamaFoto, savePhoto } = require('../services/photo.service');
 
 function singleImage(req, res, next) {
   upload.single('file')(req, res, (err) => {
@@ -27,10 +24,7 @@ function singleImage(req, res, next) {
 }
 
 // POST /api/upload/image
-// multipart/form-data:
-// - file     (wajib) : gambar
-// - folder   (opsional): prefix folder di bucket, default "images"
-// - filename (opsional): nama file yang diinginkan
+// multipart/form-data: file (wajib) = gambar
 router.post('/image', singleImage, async (req, res) => {
   try {
     if (!req.file) {
@@ -40,39 +34,17 @@ router.post('/image', singleImage, async (req, res) => {
       });
     }
 
-    const folder = String(req.body?.folder || 'images').trim() || 'images';
-    const filename = String(req.body?.filename || req.file.originalname || 'upload.jpg');
-
-    // Toleran terhadap multipart tanpa content-type gambar (Flutter web):
-    // tentukan dari magic bytes / ekstensi.
-    const contentType = resolveImageContentType({
-      mimetype: req.file.mimetype,
-      filename,
-      buffer: req.file.buffer,
-    });
-    if (!contentType) {
-      return res.status(400).json({
-        success: false,
-        message: 'File harus berupa gambar (JPG/PNG/WEBP/GIF).',
-      });
-    }
-
-    const result = await uploadBuffer({
-      buffer: req.file.buffer,
-      filename,
-      folder,
-      contentType,
-    });
+    const filename = buatNamaFoto('upload', req.file.buffer);
+    await savePhoto(filename, req.file.buffer);
 
     return res.status(201).json({
       success: true,
       message: 'Gambar berhasil diunggah.',
       data: {
-        url: result.url,
-        key: result.key,
-        bucket: result.bucket,
-        size: result.size,
-        contentType: result.contentType,
+        url: `${req.protocol}://${req.get('host')}/api/uploads/${filename}`,
+        key: filename,
+        size: req.file.size,
+        contentType: detectImageMime(req.file.buffer),
       },
     });
   } catch (err) {
@@ -80,7 +52,7 @@ router.post('/image', singleImage, async (req, res) => {
     const status = err.statusCode || 500;
     return res.status(status).json({
       success: false,
-      message: status === 500 ? (err.message || 'Gagal mengunggah gambar.') : err.message,
+      message: status === 500 ? 'Gagal mengunggah gambar.' : err.message,
     });
   }
 });
